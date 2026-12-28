@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "adot.center-hub",
+  "name": "Center Hub",
+  "version": "1.0.0",
+  "author": "adot",
+  "description": "Turkish clock with unified music, calendar, notifications, and quick controls popup",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Center Hub",
+    "description": "Turkish clock with unified music, calendar, notifications, and quick controls popup",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  }
+}
