@@ -165,3 +165,15 @@ function stepMonth(year, month, delta) {
   var target = new Date(Date.UTC(year, Number(month) + Number(delta), 1))
   return { year: target.getUTCFullYear(), month: target.getUTCMonth() }
 }
+
+function resolveLocaleName(configured, lcTime, fallback) {
+  var custom = String(configured === undefined || configured === null ? "" : configured).trim()
+  if (custom !== "") return custom
+  var sys = String(lcTime === undefined || lcTime === null ? "" : lcTime).trim()
+  if (sys !== "" && sys !== "C" && sys !== "POSIX") {
+    var base = sys.split(".")[0].split("@")[0].trim()
+    if (base !== "" && base !== "C" && base !== "POSIX") return base
+  }
+  var fb = String(fallback === undefined || fallback === null ? "" : fallback).trim()
+  return fb !== "" ? fb : "en-US"
+}

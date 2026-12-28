@@ -4,7 +4,7 @@ A unified center-bar clock and dashboard popup plugin for the [Omarchy](https://
 
 ## Features
 
-- **Day & Time Clock** in the center of the bar (currently configured with `tr_TR` locale; right-click to cycle formats, middle-click for timezone menu).
+- **Day & Time Clock** in the center of the bar (automatically follows `omarchy region formats` / `LC_TIME`, falling back to Omarchy's display language; right-click to cycle formats, middle-click for timezone menu).
 - **One-Click Unified Popup:**
   - **Quick Controls:** Stay Awake (idle lock toggle), Screen Recording, Night Light, Do Not Disturb, and Reminders — with active indicator lights and subtle animations.
   - **Music (MPRIS):** Album art, track/artist info, transport controls, and player switcher.
@@ -19,6 +19,9 @@ omarchy-shell shell rescanPlugins
 omarchy plugin enable adot.center-hub --section center
 ```
 
-## Notes
+## Locale
 
-- To make the clock and calendar follow the system's Omarchy language setting instead of `tr_TR`, replace `Qt.locale("tr_TR")` with `Qt.locale(I18n.formatLocale)` in `BarWidget.qml` and `Qt.locale(Commons.I18n.formatLocale)` in `Panel.qml`.
+The clock and calendar automatically resolve their locale in this order:
+1. Optional `"locale"` setting on the `adot.center-hub` entry in `~/.config/omarchy/shell.json` (e.g. `"locale": "tr_TR"`)
+2. System `LC_TIME` (set via `omarchy region formats`)
+3. Omarchy's display language (`I18n.formatLocale`)

@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
@@ -24,8 +25,9 @@ BarWidget {
   readonly property string displayText: formatted(displayDate)
   readonly property var verticalLines: displayText.split("\n")
 
-  // Turkish locale so day and month names always render in Turkish.
-  readonly property var formatLocale: Qt.locale("tr_TR")
+  // Follow configured locale -> system LC_TIME -> Omarchy display language.
+  readonly property string resolvedLocaleName: Model.resolveLocaleName(setting("locale", ""), Quickshell.env("LC_TIME"), I18n.formatLocale)
+  readonly property var formatLocale: Qt.locale(resolvedLocaleName)
 
   function refresh() {
     displayDate = new Date()

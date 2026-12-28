@@ -60,8 +60,9 @@ Panel {
   readonly property string trackArtist: activePlayer ? String(activePlayer.trackArtist || "") : ""
   readonly property string trackArtUrl: activePlayer && activePlayer.trackArtUrl ? String(activePlayer.trackArtUrl) : ""
 
-  // ---- Calendar state (Turkish)
-  readonly property var trLocale: Qt.locale("tr_TR")
+  // ---- Calendar state
+  readonly property string resolvedLocaleName: Model.resolveLocaleName(setting("locale", ""), Quickshell.env("LC_TIME"), Commons.I18n.formatLocale)
+  readonly property var displayLocale: Qt.locale(resolvedLocaleName)
   property date today: new Date()
   readonly property string todayKey: Model.keyForDate(today)
   property int viewYear: today.getFullYear()
@@ -74,9 +75,9 @@ Panel {
   readonly property var weeks: Model.monthGrid(viewYear, viewMonth, weekStart, todayKey)
   readonly property real yearDone: Model.yearProgress(today.getFullYear(), today.getMonth(), today.getDate())
   readonly property int yearDonePercent: Model.yearProgressPercent(today.getFullYear(), today.getMonth(), today.getDate())
-  readonly property string monthYearLabel: trLocale.standaloneMonthName(viewMonth, Locale.LongFormat).toUpperCase()
-    + " " + viewDate.toLocaleDateString(trLocale, "yyyy")
-  readonly property string todayHeroLabel: today.toLocaleDateString(trLocale, "d MMMM yyyy")
+  readonly property string monthYearLabel: displayLocale.standaloneMonthName(viewMonth, Locale.LongFormat).toUpperCase()
+    + " " + viewDate.toLocaleDateString(displayLocale, "yyyy")
+  readonly property string todayHeroLabel: today.toLocaleDateString(displayLocale, "d MMMM yyyy")
 
   readonly property int cellWidth: Style.space(52)
   readonly property int cellHeight: Style.space(30)
@@ -146,13 +147,13 @@ Panel {
   }
 
   function weekdayLabel(weekday) {
-    return String(trLocale.dayName(weekday, Locale.ShortFormat)).toUpperCase()
+    return String(displayLocale.dayName(weekday, Locale.ShortFormat)).toUpperCase()
   }
 
   function formatNotifTime(ts) {
     var n = Number(ts)
     if (!isFinite(n) || n <= 0) return ""
-    return new Date(n * 1000).toLocaleTimeString(trLocale, "HH:mm")
+    return new Date(n * 1000).toLocaleTimeString(displayLocale, "HH:mm")
   }
 
   function dismissNotification(index) {
