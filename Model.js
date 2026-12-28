@@ -255,9 +255,11 @@ function formatWorldClocks(cities, offsets, nowMs, localOffsetMinutes) {
     if (!c || !c.zone) continue
     var zone = String(c.zone)
     var name = String(c.name || zone.split("/").pop().replace(/_/g, " "))
+    var people = Array.isArray(c.people) ? c.people : []
+    var peopleText = formatPeopleLine(people)
     var off = map[zone]
     if (off === undefined) {
-      out.push({ name: name, time: "--:--", isDay: true, deltaLabel: "" })
+      out.push({ name: name, zone: zone, people: people, peopleText: peopleText, time: "--:--", isDay: true, deltaLabel: "" })
       continue
     }
     var d = new Date(Number(nowMs) + off * 60000)
@@ -276,7 +278,61 @@ function formatWorldClocks(cities, offsets, nowMs, localOffsetMinutes) {
       var rem = absMins % 60
       deltaLabel = sign + hrs + (rem > 0 ? ":" + pad2(rem) : "h")
     }
-    out.push({ name: name, time: timeStr, isDay: isDay, deltaLabel: deltaLabel })
+    out.push({ name: name, zone: zone, people: people, peopleText: peopleText, time: timeStr, isDay: isDay, deltaLabel: deltaLabel })
   }
   return out
+}
+
+function parsePeopleInput(rawText) {
+  var parts = String(rawText === undefined || rawText === null ? "" : rawText).split(",")
+  var out = []
+  for (var i = 0; i < parts.length && out.length < 6; i++) {
+    var item = parts[i].replace(/^\s+|\s+$/g, "")
+    if (item === "") continue
+    if (item.length > 32) item = item.substr(0, 32)
+    out.push(item)
+  }
+  return out
+}
+
+function formatPeopleLine(people) {
+  if (!Array.isArray(people) || people.length === 0) return ""
+  var clean = []
+  for (var i = 0; i < people.length; i++) {
+    var p = String(people[i] || "").trim()
+    if (p !== "") clean.push(p)
+  }
+  return clean.join(", ")
+}
+
+function parseGeocodingResults(rawText) {
+  var text = String(rawText || "").trim()
+  if (!text) return []
+  try {
+    var parsed = JSON.parse(text)
+    if (!parsed || !Array.isArray(parsed.results)) return []
+    var out = []
+    for (var i = 0; i < parsed.results.length && out.length < 5; i++) {
+      var r = parsed.results[i]
+      if (!r || !r.name) continue
+      var lat = parseFloat(String(r.latitude))
+      var lon = parseFloat(String(r.longitude))
+      if (!isFinite(lat) || !isFinite(lon)) continue
+      var detailParts = []
+      if (r.admin1) detailParts.push(String(r.admin1))
+      if (r.country_code) detailParts.push(String(r.country_code).toUpperCase())
+      else if (r.country) detailParts.push(String(r.country))
+      out.push({
+        name: String(r.name),
+        detail: detailParts.join(", "),
+        country: r.country_code ? String(r.country_code).toUpperCase() : "",
+        zone: r.timezone ? String(r.timezone) : "",
+        latitude: lat,
+        longitude: lon
+      })
+    }
+    return out
+  } catch (e) {
+    return []
+  }
 }

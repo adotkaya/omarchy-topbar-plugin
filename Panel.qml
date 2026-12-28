@@ -93,15 +93,16 @@ Panel {
   property var weatherData: null
   property bool weatherLoading: false
   property double lastWeatherFetchMs: 0
+  property bool editingWeather: false
   readonly property string openMeteoUserAgent: "omarchy-shell (+https://github.com/omacom/omarchy)"
 
   // ---- World Clock state (offsets probed only on open, cached 5m)
   readonly property var defaultWorldCities: [
-    { name: "Izmir", zone: "Europe/Istanbul" },
-    { name: "London", zone: "Europe/London" },
-    { name: "Dubai", zone: "Asia/Dubai" },
-    { name: "Tokyo", zone: "Asia/Tokyo" },
-    { name: "Los Angeles", zone: "America/Los_Angeles" }
+    { name: "Izmir", zone: "Europe/Istanbul", people: ["Adotkaya"] },
+    { name: "London", zone: "Europe/London", people: [] },
+    { name: "Dubai", zone: "Asia/Dubai", people: [] },
+    { name: "Tokyo", zone: "Asia/Tokyo", people: [] },
+    { name: "Los Angeles", zone: "America/Los_Angeles", people: [] }
   ]
   readonly property var worldCities: {
     var cfg = setting("cities", null)
@@ -110,9 +111,23 @@ Panel {
   property var tzOffsets: ({})
   property bool tzOffsetsLoaded: false
   property double lastTzFetchMs: 0
+  // -2 = closed, -1 = adding new city, >= 0 = editing city at index
+  property int editingWorldIndex: -2
   readonly property var worldClockRows: Model.formatWorldClocks(
     worldCities, tzOffsets, clock.date.getTime(), -(new Date().getTimezoneOffset())
   )
+  readonly property bool hasAnyPeople: {
+    for (var i = 0; i < worldClockRows.length; i++) {
+      if (worldClockRows[i].peopleText !== "") return true
+    }
+    return false
+  }
+
+  // ---- Shared inline geocoding search (only active when user types)
+  property string geoSearchMode: ""
+  property var geoSuggestions: []
+  property string geoPendingQuery: ""
+  property string geoActiveQuery: ""
 
   // ---- Notifications state
   property var rawHistory: []
@@ -124,7 +139,182 @@ Panel {
   }
 
   function close() {
+    cancelEditingWeather()
+    cancelEditingWorld()
     root.controller.hide()
+  }
+
+  function persistSettings(values) {
+    var entry = { id: root.moduleName }
+    for (var existing in root.settings) if (existing !== "id") entry[existing] = root.settings[existing]
+    for (var key in values) {
+      if (values[key] === undefined) delete entry[key]
+      else entry[key] = values[key]
+    }
+    root.settings = entry
+    if (root.hostWidget && "settings" in root.hostWidget) root.hostWidget.settings = entry
+    if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function")
+      root.bar.shell.updateEntryInline(root.moduleName, entry)
+  }
+
+  function scheduleGeoSearch(mode, query) {
+    var q = String(query || "").trim()
+    geoSearchMode = mode
+    if (q.length < 2) {
+      geoSuggestions = []
+      geoDebounce.stop()
+      return
+    }
+    geoPendingQuery = q
+    geoDebounce.restart()
+  }
+
+  function runGeoSearch() {
+    if (geoPendingQuery.length < 2 || geoSearchProc.running) return
+    geoActiveQuery = geoPendingQuery
+    var url = "https://geocoding-api.open-meteo.com/v1/search?name="
+      + encodeURIComponent(geoActiveQuery) + "&count=5&language=en&format=json"
+    geoSearchProc.command = ["curl", "-fsS", "--max-time", "5", "-A", root.openMeteoUserAgent, url]
+    geoSearchProc.running = true
+  }
+
+  function startEditingWeather() {
+    cancelEditingWorld()
+    editingWeather = true
+    geoSearchMode = "weather"
+    geoSuggestions = []
+    Qt.callLater(function() {
+      var f = panel.loadedContent ? panel.loadedContent.weatherSearchField : null
+      if (!f) return
+      f.text = ""
+      f.forceActiveFocus()
+    })
+  }
+
+  function cancelEditingWeather() {
+    editingWeather = false
+    if (geoSearchMode === "weather") {
+      geoSearchMode = ""
+      geoSuggestions = []
+      geoDebounce.stop()
+    }
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  }
+
+  function pickWeatherCity(item) {
+    if (!item) return
+    var args = ["omarchy-weather-location", "--set", item.name, item.latitude + "," + item.longitude]
+    if (item.country) args = args.concat(["--country", item.country])
+    weatherSaveProc.command = args
+    weatherSaveProc.running = true
+    weatherLocationName = item.name
+    weatherLat = item.latitude
+    weatherLon = item.longitude
+    lastWeatherFetchMs = 0
+    cancelEditingWeather()
+    fetchWeatherIfStale()
+  }
+
+  function useAutoWeatherLocation() {
+    weatherSaveProc.command = ["omarchy-weather-location", "--clear"]
+    weatherSaveProc.running = true
+    weatherLocationName = ""
+    weatherLat = NaN
+    weatherLon = NaN
+    geoTried = false
+    weatherData = null
+    lastWeatherFetchMs = 0
+    cancelEditingWeather()
+    fetchWeatherIfStale()
+  }
+
+  function startEditingWorldCity(index) {
+    cancelEditingWeather()
+    editingWorldIndex = index
+    geoSearchMode = "world"
+    geoSuggestions = []
+    Qt.callLater(function() {
+      var c = panel.loadedContent
+      if (!c) return
+      var pf = c.worldPeopleField
+      var cf = c.worldCityField
+      if (pf && index >= 0 && index < worldCities.length) {
+        pf.text = Model.formatPeopleLine(worldCities[index].people)
+        pf.selectAll()
+        pf.forceActiveFocus()
+      }
+      if (cf) cf.text = ""
+    })
+  }
+
+  function startAddingWorldCity() {
+    cancelEditingWeather()
+    editingWorldIndex = -1
+    geoSearchMode = "world"
+    geoSuggestions = []
+    Qt.callLater(function() {
+      var c = panel.loadedContent
+      if (!c) return
+      if (c.worldCityField) {
+        c.worldCityField.text = ""
+        c.worldCityField.forceActiveFocus()
+      }
+    })
+  }
+
+  function cancelEditingWorld() {
+    editingWorldIndex = -2
+    if (geoSearchMode === "world") {
+      geoSearchMode = ""
+      geoSuggestions = []
+      geoDebounce.stop()
+    }
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  }
+
+  function saveWorldPeople() {
+    if (editingWorldIndex < 0 || editingWorldIndex >= worldCities.length) return
+    var c = panel.loadedContent
+    var pf = c ? c.worldPeopleField : null
+    if (!pf) return
+    var next = []
+    for (var i = 0; i < worldCities.length; i++) {
+      var item = Object.assign({}, worldCities[i])
+      if (i === editingWorldIndex) item.people = Model.parsePeopleInput(pf.text)
+      next.push(item)
+    }
+    persistSettings({ cities: next })
+    cancelEditingWorld()
+  }
+
+  function pickWorldCity(item) {
+    if (!item || !item.zone) return
+    var next = []
+    for (var i = 0; i < worldCities.length; i++) next.push(Object.assign({}, worldCities[i]))
+    if (editingWorldIndex === -1) {
+      next.push({ name: item.name, zone: item.zone, people: [] })
+    } else if (editingWorldIndex >= 0 && editingWorldIndex < next.length) {
+      next[editingWorldIndex] = {
+        name: item.name,
+        zone: item.zone,
+        people: Array.isArray(next[editingWorldIndex].people) ? next[editingWorldIndex].people : []
+      }
+    }
+    persistSettings({ cities: next })
+    tzOffsetsLoaded = false
+    lastTzFetchMs = 0
+    cancelEditingWorld()
+    fetchTzIfStale()
+  }
+
+  function removeWorldCity(index) {
+    if (worldCities.length <= 1 || index < 0 || index >= worldCities.length) return
+    var next = []
+    for (var i = 0; i < worldCities.length; i++) {
+      if (i !== index) next.push(Object.assign({}, worldCities[i]))
+    }
+    persistSettings({ cities: next })
+    cancelEditingWorld()
   }
 
   function toggle() {
@@ -348,6 +538,31 @@ Panel {
     }
     onExited: function(exitCode) {
       if (exitCode !== 0) root.weatherLoading = false
+    }
+  }
+
+  Process {
+    id: weatherSaveProc
+  }
+
+  Timer {
+    id: geoDebounce
+    interval: 300
+    onTriggered: root.runGeoSearch()
+  }
+
+  Process {
+    id: geoSearchProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (root.editingWeather || root.editingWorldIndex >= -1)
+          root.geoSuggestions = Model.parseGeocodingResults(text)
+        else
+          root.geoSuggestions = []
+        if (root.geoPendingQuery !== root.geoActiveQuery && (root.editingWeather || root.editingWorldIndex >= -1))
+          Qt.callLater(root.runGeoSearch)
+      }
     }
   }
 
@@ -616,8 +831,12 @@ Panel {
 
     content: PanelKeyCatcher {
       id: keyCatcher
+      property alias weatherSearchField: weatherSearchField
+      property alias worldPeopleField: worldPeopleField
+      property alias worldCityField: worldCityField
       implicitHeight: hubColumn.implicitHeight
       anchors.fill: parent
+      blocked: root.editingWeather || root.editingWorldIndex >= -1
       onMoveRequested: function(dx, dy) {
         if (dx !== 0) root.moveMonth(dx)
         if (dy !== 0) root.moveYear(dy)
@@ -738,13 +957,30 @@ Panel {
             width: parent.width
             spacing: Style.space(8)
 
-            // Weather strip
+            // Weather strip (clickable to change city)
             BorderSurface {
+              id: weatherCard
               width: parent.width
               height: Style.space(62)
               radius: Style.spacing.labelGap
-              color: Style.normalFillFor(root.contentForeground, Commons.Color.accent)
-              borderSpec: Border.controlSpec("normal", root.contentForeground, Commons.Color.accent)
+              color: root.editingWeather
+                ? Style.selectedFillFor(root.contentForeground, Commons.Color.accent)
+                : (weatherMouse.containsMouse ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent) : Style.normalFillFor(root.contentForeground, Commons.Color.accent))
+              borderSpec: Border.controlSpec(root.editingWeather ? "selected" : "normal", root.contentForeground, Commons.Color.accent)
+
+              MouseArea {
+                id: weatherMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.editingWeather ? root.cancelEditingWeather() : root.startEditingWeather()
+
+                PanelToolTip {
+                  visible: weatherMouse.containsMouse && !root.editingWeather
+                  text: strings.t("weather.clickToChange")
+                  fontFamily: root.contentFontFamily
+                }
+              }
 
               Text {
                 visible: !root.weatherData
@@ -856,24 +1092,177 @@ Panel {
               }
             }
 
-            // World Clocks row
-            Row {
+            // Inline Weather location editor
+            BorderSurface {
+              visible: root.editingWeather
+              width: parent.width
+              height: weatherEditCol.implicitHeight + Style.space(14)
+              radius: Style.spacing.labelGap
+              color: Style.normalFillFor(root.contentForeground, Commons.Color.accent)
+              borderSpec: Border.controlSpec("selected", root.contentForeground, Commons.Color.accent)
+
+              Column {
+                id: weatherEditCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Style.space(7)
+                spacing: Style.space(6)
+
+                Row {
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  TextField {
+                    id: weatherSearchField
+                    width: parent.width - weatherAutoBtn.width - weatherCancelBtn.width - Style.space(12)
+                    placeholderText: strings.t("weather.searchCity")
+                    foreground: root.contentForeground
+                    font.family: root.contentFontFamily
+                    onTextChanged: if (root.editingWeather) root.scheduleGeoSearch("weather", text)
+                    Keys.onPressed: function(event) {
+                      if (event.key === Qt.Key_Escape) {
+                        root.cancelEditingWeather()
+                        event.accepted = true
+                      } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && root.geoSuggestions.length > 0) {
+                        root.pickWeatherCity(root.geoSuggestions[0])
+                        event.accepted = true
+                      }
+                    }
+                  }
+
+                  PanelActionButton {
+                    id: weatherAutoBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "\udb80\udda4"
+                    tooltipText: strings.t("weather.useAuto")
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                    onClicked: root.useAutoWeatherLocation()
+                  }
+
+                  PanelActionButton {
+                    id: weatherCancelBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "✕"
+                    fontSize: Style.font.caption
+                    tooltipText: strings.t("world.cancel")
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                    onClicked: root.cancelEditingWeather()
+                  }
+                }
+
+                Column {
+                  visible: root.geoSearchMode === "weather" && root.geoSuggestions.length > 0
+                  width: parent.width
+                  spacing: Style.space(2)
+
+                  Repeater {
+                    model: root.geoSearchMode === "weather" ? root.geoSuggestions : []
+
+                    BorderSurface {
+                      required property var modelData
+                      width: parent.width
+                      height: Style.space(28)
+                      radius: Style.spacing.labelGap
+                      color: wSugMouse.containsMouse ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent) : "transparent"
+                      borderSpec: Border.none()
+
+                      Row {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: Style.space(8)
+                        anchors.rightMargin: Style.space(8)
+                        spacing: Style.space(6)
+
+                        Text {
+                          textFormat: Text.PlainText
+                          text: modelData.name
+                          color: root.contentForeground
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          font.bold: true
+                        }
+                        Text {
+                          textFormat: Text.PlainText
+                          text: modelData.detail
+                          color: Qt.darker(root.contentForeground, 1.5)
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                        }
+                      }
+
+                      MouseArea {
+                        id: wSugMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.pickWeatherCity(modelData)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // World Clocks header + add button
+            Item {
+              width: parent.width
+              height: Math.max(worldTitleTxt.implicitHeight, addCityBtn.implicitHeight)
+
+              Text {
+                id: worldTitleTxt
+                textFormat: Text.PlainText
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("world.title").toUpperCase()
+                color: Qt.darker(root.contentForeground, 1.5)
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                font.letterSpacing: 1
+                font.bold: true
+              }
+
+              PanelActionButton {
+                id: addCityBtn
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: "+"
+                fontSize: Style.font.body
+                tooltipText: strings.t("world.addCity")
+                foreground: root.contentForeground
+                fontFamily: root.contentFontFamily
+                onClicked: root.editingWorldIndex === -1 ? root.cancelEditingWorld() : root.startAddingWorldCity()
+              }
+            }
+
+            // World Clocks grid (clickable tiles)
+            Flow {
               id: worldRow
               width: parent.width
               spacing: Style.space(6)
-              readonly property int cityCount: Math.max(1, root.worldClockRows.length)
-              readonly property real tileW: Math.floor((width - spacing * (cityCount - 1)) / cityCount)
+              readonly property int cols: Math.min(5, Math.max(1, root.worldClockRows.length))
+              readonly property real tileW: Math.floor((width - spacing * (cols - 1)) / cols)
 
               Repeater {
                 model: root.worldClockRows
 
                 BorderSurface {
+                  id: worldTile
                   required property var modelData
+                  required property int index
+                  readonly property bool isEditing: root.editingWorldIndex === index
+
                   width: worldRow.tileW
-                  height: Style.space(46)
+                  height: root.hasAnyPeople ? Style.space(58) : Style.space(46)
                   radius: Style.spacing.labelGap
-                  color: Style.normalFillFor(root.contentForeground, Commons.Color.accent)
-                  borderSpec: Border.controlSpec("normal", root.contentForeground, Commons.Color.accent)
+                  color: worldTile.isEditing
+                    ? Style.selectedFillFor(root.contentForeground, Commons.Color.accent)
+                    : (worldTileMouse.containsMouse ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent) : Style.normalFillFor(root.contentForeground, Commons.Color.accent))
+                  borderSpec: Border.controlSpec(worldTile.isEditing ? "selected" : "normal", root.contentForeground, Commons.Color.accent)
 
                   Column {
                     anchors.centerIn: parent
@@ -927,6 +1316,195 @@ Panel {
                         color: Qt.darker(root.contentForeground, 1.6)
                         font.family: root.contentFontFamily
                         font.pixelSize: Style.font.caption
+                      }
+                    }
+
+                    Text {
+                      visible: modelData.peopleText !== ""
+                      textFormat: Text.PlainText
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      width: parent.width
+                      horizontalAlignment: Text.AlignHCenter
+                      elide: Text.ElideRight
+                      text: modelData.peopleText
+                      color: Commons.Color.accent
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+
+                  MouseArea {
+                    id: worldTileMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: worldTile.isEditing ? root.cancelEditingWorld() : root.startEditingWorldCity(worldTile.index)
+
+                    PanelToolTip {
+                      visible: worldTileMouse.containsMouse && !worldTile.isEditing
+                      text: strings.t("world.clickToEdit")
+                      fontFamily: root.contentFontFamily
+                    }
+                  }
+                }
+              }
+            }
+
+            // Inline World Clock editor (edit people / change city / add city)
+            BorderSurface {
+              visible: root.editingWorldIndex >= -1
+              width: parent.width
+              height: worldEditCol.implicitHeight + Style.space(14)
+              radius: Style.spacing.labelGap
+              color: Style.normalFillFor(root.contentForeground, Commons.Color.accent)
+              borderSpec: Border.controlSpec("selected", root.contentForeground, Commons.Color.accent)
+
+              Column {
+                id: worldEditCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Style.space(7)
+                spacing: Style.space(6)
+
+                Row {
+                  visible: root.editingWorldIndex >= 0
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  TextField {
+                    id: worldPeopleField
+                    width: parent.width - savePeopleBtn.width - (removeCityBtn.visible ? removeCityBtn.width + Style.space(6) : 0) - cancelWorldBtn.width - Style.space(12)
+                    placeholderText: strings.t("world.peoplePlaceholder")
+                    foreground: root.contentForeground
+                    font.family: root.contentFontFamily
+                    Keys.onPressed: function(event) {
+                      if (event.key === Qt.Key_Escape) {
+                        root.cancelEditingWorld()
+                        event.accepted = true
+                      } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        root.saveWorldPeople()
+                        event.accepted = true
+                      }
+                    }
+                  }
+
+                  Button {
+                    id: savePeopleBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: strings.t("world.save")
+                    foreground: root.contentForeground
+                    horizontalPadding: Style.space(8)
+                    verticalPadding: Style.space(4)
+                    onClicked: root.saveWorldPeople()
+                  }
+
+                  PanelActionButton {
+                    id: removeCityBtn
+                    visible: root.worldCities.length > 1
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "\udb82\ude79"
+                    tooltipText: strings.t("world.remove")
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                    onClicked: root.removeWorldCity(root.editingWorldIndex)
+                  }
+
+                  PanelActionButton {
+                    id: cancelWorldBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "✕"
+                    fontSize: Style.font.caption
+                    tooltipText: strings.t("world.cancel")
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                    onClicked: root.cancelEditingWorld()
+                  }
+                }
+
+                Row {
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  TextField {
+                    id: worldCityField
+                    width: root.editingWorldIndex === -1 ? (parent.width - cancelAddBtn.width - Style.space(6)) : parent.width
+                    placeholderText: strings.t("world.searchCity")
+                    foreground: root.contentForeground
+                    font.family: root.contentFontFamily
+                    onTextChanged: if (root.editingWorldIndex >= -1) root.scheduleGeoSearch("world", text)
+                    Keys.onPressed: function(event) {
+                      if (event.key === Qt.Key_Escape) {
+                        root.cancelEditingWorld()
+                        event.accepted = true
+                      } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && root.geoSuggestions.length > 0) {
+                        root.pickWorldCity(root.geoSuggestions[0])
+                        event.accepted = true
+                      }
+                    }
+                  }
+
+                  PanelActionButton {
+                    id: cancelAddBtn
+                    visible: root.editingWorldIndex === -1
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "✕"
+                    fontSize: Style.font.caption
+                    tooltipText: strings.t("world.cancel")
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                    onClicked: root.cancelEditingWorld()
+                  }
+                }
+
+                Column {
+                  visible: root.geoSearchMode === "world" && root.geoSuggestions.length > 0
+                  width: parent.width
+                  spacing: Style.space(2)
+
+                  Repeater {
+                    model: root.geoSearchMode === "world" ? root.geoSuggestions : []
+
+                    BorderSurface {
+                      required property var modelData
+                      width: parent.width
+                      height: Style.space(28)
+                      radius: Style.spacing.labelGap
+                      color: cSugMouse.containsMouse ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent) : "transparent"
+                      borderSpec: Border.none()
+
+                      Row {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: Style.space(8)
+                        anchors.rightMargin: Style.space(8)
+                        spacing: Style.space(6)
+
+                        Text {
+                          textFormat: Text.PlainText
+                          text: modelData.name
+                          color: root.contentForeground
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          font.bold: true
+                        }
+                        Text {
+                          textFormat: Text.PlainText
+                          text: modelData.detail
+                          color: Qt.darker(root.contentForeground, 1.5)
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                        }
+                      }
+
+                      MouseArea {
+                        id: cSugMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.pickWorldCity(modelData)
                       }
                     }
                   }

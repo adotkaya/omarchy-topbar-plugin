@@ -7,7 +7,7 @@ A unified center-bar clock and dashboard popup plugin for the [Omarchy](https://
 - **Day & Time Clock** in the center of the bar (automatically follows `omarchy region formats` / `LC_TIME`, falling back to Omarchy's display language; right-click to cycle formats, middle-click for timezone menu).
 - **One-Click Unified Popup:**
   - **Quick Controls:** Stay Awake (idle lock toggle), Screen Recording, Night Light, Do Not Disturb, and Reminders — with active indicator lights and subtle animations.
-  - **Weather & World Clock:** On-demand Open-Meteo current conditions + 3-day forecast (using `~/.local/state/omarchy/settings/weather.json`, cached 15 min) and World Clocks (probed on open, cached 5 min, customizable via `"cities"` in `shell.json`) — zero background polling when closed.
+  - **Weather & World Clock:** On-demand Open-Meteo current conditions + 3-day forecast (click the weather card to search/change city or reset to auto location) and clickable World Clocks (click any city to edit people tags or change/remove the city, or click `+` to add a new city; persisted to `shell.json`, zero background polling).
   - **Music (MPRIS):** Album art, track/artist info, transport controls, and player switcher.
   - **Calendar:** Month grid with ISO week numbers, year progress bar, and scroll/keyboard navigation.
   - **Notifications:** Recent notification history with per-item dismiss and Clear All.
