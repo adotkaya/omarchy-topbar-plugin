@@ -177,3 +177,106 @@ function resolveLocaleName(configured, lcTime, fallback) {
   var fb = String(fallback === undefined || fallback === null ? "" : fallback).trim()
   return fb !== "" ? fb : "en-US"
 }
+
+function weatherIconForWmo(code, isDay) {
+  var c = Number(code)
+  var day = isDay !== false && isDay !== 0
+  if (c === 0) return day ? "\udb81\udda8" : "\udb81\udd94"
+  if (c === 1 || c === 2) return day ? "\udb81\udd95" : "\udb81\udd90"
+  if (c === 3) return "\udb81\udd90"
+  if (c === 45 || c === 48) return "\udb81\udd91"
+  if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return "\udb81\udd97"
+  if ((c >= 71 && c <= 77) || c === 85 || c === 86) return "\udb81\udd98"
+  if (c >= 95 && c <= 99) return "\udb81\udd93"
+  return "\udb81\udd90"
+}
+
+function parseWeatherResponse(rawText) {
+  var text = String(rawText || "").trim()
+  if (!text) return null
+  try {
+    var data = JSON.parse(text)
+    if (!data || !data.current) return null
+    var cur = data.current
+    var days = []
+    if (data.daily && Array.isArray(data.daily.time)) {
+      var times = data.daily.time
+      var codes = data.daily.weather_code || []
+      var maxes = data.daily.temperature_2m_max || []
+      var mins = data.daily.temperature_2m_min || []
+      // Skip index 0 (today) and keep next 3 days
+      for (var i = 1; i < times.length && days.length < 3; i++) {
+        days.push({
+          date: String(times[i] || ""),
+          code: Number(codes[i] || 0),
+          max: Math.round(Number(maxes[i] || 0)),
+          min: Math.round(Number(mins[i] || 0))
+        })
+      }
+    }
+    return {
+      temp: Math.round(Number(cur.temperature_2m || 0)),
+      feelsLike: Math.round(Number(cur.apparent_temperature || 0)),
+      code: Number(cur.weather_code || 0),
+      isDay: Number(cur.is_day !== undefined ? cur.is_day : 1) !== 0,
+      days: days
+    }
+  } catch (e) {
+    return null
+  }
+}
+
+function parseTzOffsets(rawText) {
+  var out = {}
+  var lines = String(rawText || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim()
+    if (!line) continue
+    var parts = line.split("\t")
+    if (parts.length < 2) continue
+    var zone = parts[0].trim()
+    var z = parts[1].trim()
+    var m = /^([+-])(\d{2})(\d{2})$/.exec(z)
+    if (!m) continue
+    var sign = m[1] === "-" ? -1 : 1
+    var mins = sign * (parseInt(m[2], 10) * 60 + parseInt(m[3], 10))
+    out[zone] = mins
+  }
+  return out
+}
+
+function formatWorldClocks(cities, offsets, nowMs, localOffsetMinutes) {
+  var list = Array.isArray(cities) ? cities : []
+  var map = offsets || {}
+  var out = []
+  var localOff = Number(localOffsetMinutes || 0)
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i]
+    if (!c || !c.zone) continue
+    var zone = String(c.zone)
+    var name = String(c.name || zone.split("/").pop().replace(/_/g, " "))
+    var off = map[zone]
+    if (off === undefined) {
+      out.push({ name: name, time: "--:--", isDay: true, deltaLabel: "" })
+      continue
+    }
+    var d = new Date(Number(nowMs) + off * 60000)
+    var hh = d.getUTCHours()
+    var mm = d.getUTCMinutes()
+    var timeStr = pad2(hh) + ":" + pad2(mm)
+    var isDay = hh >= 6 && hh < 20
+    var diffMins = off - localOff
+    var deltaLabel = ""
+    if (diffMins === 0) {
+      deltaLabel = "0h"
+    } else {
+      var sign = diffMins > 0 ? "+" : "-"
+      var absMins = Math.abs(diffMins)
+      var hrs = Math.floor(absMins / 60)
+      var rem = absMins % 60
+      deltaLabel = sign + hrs + (rem > 0 ? ":" + pad2(rem) : "h")
+    }
+    out.push({ name: name, time: timeStr, isDay: isDay, deltaLabel: deltaLabel })
+  }
+  return out
+}

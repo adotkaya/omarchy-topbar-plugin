@@ -85,6 +85,35 @@ Panel {
   readonly property int weekColumnWidth: Style.space(28)
   readonly property int gutterWidth: Style.space(12)
 
+  // ---- Weather state (fetched only on open, cached 15m)
+  property string weatherLocationName: ""
+  property real weatherLat: NaN
+  property real weatherLon: NaN
+  property bool geoTried: false
+  property var weatherData: null
+  property bool weatherLoading: false
+  property double lastWeatherFetchMs: 0
+  readonly property string openMeteoUserAgent: "omarchy-shell (+https://github.com/omacom/omarchy)"
+
+  // ---- World Clock state (offsets probed only on open, cached 5m)
+  readonly property var defaultWorldCities: [
+    { name: "Izmir", zone: "Europe/Istanbul" },
+    { name: "London", zone: "Europe/London" },
+    { name: "Dubai", zone: "Asia/Dubai" },
+    { name: "Tokyo", zone: "Asia/Tokyo" },
+    { name: "Los Angeles", zone: "America/Los_Angeles" }
+  ]
+  readonly property var worldCities: {
+    var cfg = setting("cities", null)
+    return (Array.isArray(cfg) && cfg.length > 0) ? cfg : defaultWorldCities
+  }
+  property var tzOffsets: ({})
+  property bool tzOffsetsLoaded: false
+  property double lastTzFetchMs: 0
+  readonly property var worldClockRows: Model.formatWorldClocks(
+    worldCities, tzOffsets, clock.date.getTime(), -(new Date().getTimezoneOffset())
+  )
+
   // ---- Notifications state
   property var rawHistory: []
   readonly property var recentNotifications: rawHistory.slice(0, 6)
@@ -127,8 +156,70 @@ Panel {
       if (!dndStatusProc.running) dndStatusProc.running = true
       if (!recStatusProc.running) recStatusProc.running = true
       if (!reminderProc.running) reminderProc.running = true
+      fetchWeatherIfStale()
+      fetchTzIfStale()
     }
     historyFile.reload()
+  }
+
+  function parseWeatherLocation(rawText) {
+    var text = String(rawText || "").trim()
+    if (!text) return
+    try {
+      var parsed = JSON.parse(text)
+      if (!parsed || typeof parsed !== "object") return
+      var lat = parseFloat(String(parsed.latitude))
+      var lon = parseFloat(String(parsed.longitude))
+      if (isFinite(lat) && isFinite(lon)) {
+        root.weatherLocationName = String(parsed.name || "")
+        root.weatherLat = lat
+        root.weatherLon = lon
+      }
+    } catch (e) {}
+  }
+
+  function fetchWeatherIfStale() {
+    var now = Date.now()
+    if (root.weatherData && (now - root.lastWeatherFetchMs) < 15 * 60 * 1000) return
+    if (isNaN(root.weatherLat) || isNaN(root.weatherLon)) {
+      if (!root.geoTried && !geoFallbackProc.running) {
+        root.geoTried = true
+        root.weatherLoading = true
+        geoFallbackProc.running = true
+      }
+      return
+    }
+    if (weatherProc.running) return
+    root.weatherLoading = true
+    var url = "https://api.open-meteo.com/v1/forecast"
+      + "?latitude=" + encodeURIComponent(String(root.weatherLat))
+      + "&longitude=" + encodeURIComponent(String(root.weatherLon))
+      + "&current=temperature_2m,apparent_temperature,weather_code,is_day"
+      + "&daily=weather_code,temperature_2m_max,temperature_2m_min"
+      + "&forecast_days=4&timezone=auto"
+    weatherProc.command = ["curl", "-fsS", "--max-time", "5", "-A", root.openMeteoUserAgent, url]
+    weatherProc.running = true
+  }
+
+  function fetchTzIfStale() {
+    var now = Date.now()
+    if (root.tzOffsetsLoaded && (now - root.lastTzFetchMs) < 5 * 60 * 1000) return
+    if (tzProbeProc.running) return
+    var zones = []
+    for (var i = 0; i < root.worldCities.length; i++) {
+      var z = root.worldCities[i] && root.worldCities[i].zone ? String(root.worldCities[i].zone) : ""
+      if (z !== "" && zones.indexOf(z) < 0) zones.push(z)
+    }
+    if (zones.length === 0) return
+    tzProbeProc.command = ["bash", "-c", 'for z in "$@"; do printf "%s\\t%s\\n" "$z" "$(TZ="$z" date +%z)"; done', "bash"].concat(zones)
+    tzProbeProc.running = true
+  }
+
+  function forecastWeekday(dateStr) {
+    var parts = String(dateStr || "").split("-")
+    if (parts.length !== 3) return ""
+    var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12)
+    return String(displayLocale.standaloneDayName(d.getDay(), Locale.ShortFormat))
   }
 
   function goToToday() {
@@ -210,6 +301,69 @@ Panel {
     onFileChanged: reload()
     onLoaded: root.parseHistoryJson(text())
     onLoadFailed: root.rawHistory = []
+  }
+
+  FileView {
+    id: weatherLocationFile
+    path: Quickshell.env("HOME") + "/.local/state/omarchy/settings/weather.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.parseWeatherLocation(text())
+      root.lastWeatherFetchMs = 0
+      if (root.opened) root.fetchWeatherIfStale()
+    }
+    onLoadFailed: {}
+  }
+
+  Process {
+    id: geoFallbackProc
+    command: ["curl", "-fsS", "--max-time", "4", "https://geo.omarchy.org/"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.parseWeatherLocation(text)
+        if (!isNaN(root.weatherLat) && !isNaN(root.weatherLon)) root.fetchWeatherIfStale()
+        else root.weatherLoading = false
+      }
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0 && isNaN(root.weatherLat)) root.weatherLoading = false
+    }
+  }
+
+  Process {
+    id: weatherProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.weatherLoading = false
+        var parsed = Model.parseWeatherResponse(text)
+        if (parsed) {
+          root.weatherData = parsed
+          root.lastWeatherFetchMs = Date.now()
+        }
+      }
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) root.weatherLoading = false
+    }
+  }
+
+  Process {
+    id: tzProbeProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var parsed = Model.parseTzOffsets(text)
+        if (Object.keys(parsed).length > 0) {
+          root.tzOffsets = parsed
+          root.tzOffsetsLoaded = true
+          root.lastTzFetchMs = Date.now()
+        }
+      }
+    }
   }
 
   Process {
@@ -578,7 +732,213 @@ Panel {
           PanelSeparator { foreground: root.contentForeground }
 
           // ================================================================
-          // 2. MUSIC (MPRIS)
+          // 2. WEATHER & WORLD CLOCK (On-demand, zero background polling)
+          // ================================================================
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+
+            // Weather strip
+            BorderSurface {
+              width: parent.width
+              height: Style.space(62)
+              radius: Style.spacing.labelGap
+              color: Style.normalFillFor(root.contentForeground, Commons.Color.accent)
+              borderSpec: Border.controlSpec("normal", root.contentForeground, Commons.Color.accent)
+
+              Text {
+                visible: !root.weatherData
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: root.weatherLoading ? strings.t("weather.loading") : strings.t("weather.unavailable")
+                color: Qt.darker(root.contentForeground, 1.5)
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              Item {
+                visible: !!root.weatherData
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+
+                Row {
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(10)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.weatherData ? Model.weatherIconForWmo(root.weatherData.code, root.weatherData.isDay) : ""
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.displayLarge
+                  }
+
+                  Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(1)
+
+                    Row {
+                      spacing: Style.space(6)
+                      Text {
+                        textFormat: Text.PlainText
+                        text: root.weatherData ? (root.weatherData.temp + "°C") : ""
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.title
+                        font.bold: true
+                      }
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.baseline: parent.children[0].baseline
+                        text: root.weatherLocationName
+                        color: Qt.darker(root.contentForeground, 1.35)
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        visible: text !== ""
+                      }
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      text: root.weatherData ? strings.t("weather.feelsLike").arg(root.weatherData.feelsLike + "°C") : ""
+                      color: Qt.darker(root.contentForeground, 1.55)
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+                }
+
+                Row {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(12)
+
+                  Repeater {
+                    model: root.weatherData ? root.weatherData.days : []
+
+                    Column {
+                      required property var modelData
+                      spacing: Style.space(2)
+                      width: Style.space(44)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: root.forecastWeekday(modelData.date)
+                        color: Qt.darker(root.contentForeground, 1.5)
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: Model.weatherIconForWmo(modelData.code, true)
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.body
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: modelData.max + "°/" + modelData.min + "°"
+                        color: Qt.darker(root.contentForeground, 1.3)
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // World Clocks row
+            Row {
+              id: worldRow
+              width: parent.width
+              spacing: Style.space(6)
+              readonly property int cityCount: Math.max(1, root.worldClockRows.length)
+              readonly property real tileW: Math.floor((width - spacing * (cityCount - 1)) / cityCount)
+
+              Repeater {
+                model: root.worldClockRows
+
+                BorderSurface {
+                  required property var modelData
+                  width: worldRow.tileW
+                  height: Style.space(46)
+                  radius: Style.spacing.labelGap
+                  color: Style.normalFillFor(root.contentForeground, Commons.Color.accent)
+                  borderSpec: Border.controlSpec("normal", root.contentForeground, Commons.Color.accent)
+
+                  Column {
+                    anchors.centerIn: parent
+                    width: parent.width - Style.space(8)
+                    spacing: Style.space(2)
+
+                    Row {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      spacing: Style.space(3)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.isDay ? "\udb81\udda8" : "\udb81\udd94"
+                        color: modelData.isDay ? "#E5C736" : Qt.darker(root.contentForeground, 1.45)
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.name
+                        color: Qt.darker(root.contentForeground, 1.35)
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                        width: Math.min(implicitWidth, worldRow.tileW - Style.space(24))
+                      }
+                    }
+
+                    Row {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      spacing: Style.space(4)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.time
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: modelData.deltaLabel !== ""
+                        text: modelData.deltaLabel
+                        color: Qt.darker(root.contentForeground, 1.6)
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          PanelSeparator { foreground: root.contentForeground }
+
+          // ================================================================
+          // 3. MUSIC (MPRIS)
           // ================================================================
           Column {
             width: parent.width
