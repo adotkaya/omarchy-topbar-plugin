@@ -129,12 +129,21 @@ Panel {
   property string geoPendingQuery: ""
   property string geoActiveQuery: ""
 
-  // ---- Notifications state
+  // ---- Notifications state (read-only view of history.json; never mutates shared file)
   readonly property int maxHttpBytes: 65536
   readonly property int maxHistoryBytes: 262144
   readonly property string historyPath: Quickshell.env("HOME") + "/.local/state/omarchy/notifications/history.json"
   property var rawHistory: []
-  readonly property var recentNotifications: rawHistory.slice(0, 6)
+  property var dismissedKeys: ({})
+  readonly property var visibleHistory: {
+    var out = []
+    for (var i = 0; i < rawHistory.length; i++) {
+      var entry = rawHistory[i]
+      if (!dismissedKeys[notifEntryKey(entry)]) out.push(entry)
+    }
+    return out
+  }
+  readonly property var recentNotifications: visibleHistory.slice(0, 6)
 
   function boundedCurlCommand(timeoutSecs, userAgent, url, maxBytes) {
     var cap = Number(maxBytes) > 0 ? Number(maxBytes) : root.maxHttpBytes
@@ -464,24 +473,34 @@ Panel {
     return new Date(n * 1000).toLocaleTimeString(displayLocale, "HH:mm")
   }
 
-  function dismissNotification(index) {
-    if (!rawHistory || index < 0 || index >= rawHistory.length) return
-    var next = rawHistory.slice()
-    next.splice(index, 1)
-    rawHistory = next
-    writeHistoryJson(JSON.stringify(next))
+  function notifEntryKey(entry) {
+    if (!entry || typeof entry !== "object") return ""
+    if (entry.key) return String(entry.key)
+    return String(entry.ts || "") + "|" + String(entry.summary || "")
+  }
+
+  function dismissNotification(entry) {
+    var k = notifEntryKey(entry)
+    if (!k) return
+    var next = {}
+    var keys = Object.keys(dismissedKeys)
+    var start = Math.max(0, keys.length - 199)
+    for (var i = start; i < keys.length; i++) next[keys[i]] = true
+    next[k] = true
+    dismissedKeys = next
   }
 
   function clearAllNotifications() {
-    rawHistory = []
-    writeHistoryJson("[]")
+    var next = {}
+    var keys = Object.keys(dismissedKeys)
+    var start = Math.max(0, keys.length - 180)
+    for (var i = start; i < keys.length; i++) next[keys[i]] = true
+    for (var j = 0; j < rawHistory.length; j++) {
+      var k = notifEntryKey(rawHistory[j])
+      if (k) next[k] = true
+    }
+    dismissedKeys = next
     Quickshell.execDetached(["omarchy-shell", "notifications", "dismissAll"])
-  }
-
-  function writeHistoryJson(payload) {
-    if (!root.bar) return
-    historyWriteProc.command = ["bash", "-c", 'printf "%s" "$2" > "$1"', "bash", root.historyPath, String(payload || "[]")]
-    historyWriteProc.running = true
   }
 
   function parseHistoryJson(rawText) {
@@ -555,10 +574,6 @@ Panel {
       procDone = true
       finish()
     }
-  }
-
-  Process {
-    id: historyWriteProc
   }
 
   FileView {
@@ -2140,7 +2155,7 @@ Panel {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 text: strings.t("notifications.title").toUpperCase()
-                  + (root.rawHistory.length > 0 ? " (" + root.rawHistory.length + ")" : "")
+                  + (root.visibleHistory.length > 0 ? " (" + root.visibleHistory.length + ")" : "")
                 color: Qt.darker(root.contentForeground, 1.5)
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.caption
@@ -2150,7 +2165,7 @@ Panel {
 
               Button {
                 id: clearBtn
-                visible: root.rawHistory.length > 0
+                visible: root.visibleHistory.length > 0
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 text: strings.t("notifications.clear")
@@ -2269,7 +2284,7 @@ Panel {
                     tooltipText: strings.t("notifications.dismiss")
                     foreground: root.contentForeground
                     fontFamily: root.contentFontFamily
-                    onClicked: root.dismissNotification(notifRow.index)
+                    onClicked: root.dismissNotification(notifRow.modelData)
                   }
                 }
               }
