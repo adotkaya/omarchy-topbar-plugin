@@ -2,6 +2,8 @@
 
 A unified center-bar clock and dashboard popup plugin for the [Omarchy](https://omarchy.org/) shell (`adot.center-hub`).
 
+![Omarchy Center Hub](assets/preview.png)
+
 ## Features
 
 - **Day & Time Clock** in the center of the bar (automatically follows `omarchy region formats` / `LC_TIME`, falling back to Omarchy's display language; right-click to cycle formats, middle-click for timezone menu).
