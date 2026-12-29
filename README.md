@@ -28,3 +28,21 @@ The clock and calendar automatically resolve their locale in this order:
 1. Optional `"locale"` setting on the `adot.center-hub` entry in `~/.config/omarchy/shell.json` (e.g. `"locale": "tr_TR"`)
 2. System `LC_TIME` (set via `omarchy region formats`)
 3. Omarchy's display language (`I18n.formatLocale`)
+
+## Removal
+
+```bash
+omarchy plugin disable adot.center-hub
+rm -rf ~/.config/omarchy/plugins/adot.center-hub
+omarchy-shell shell rescanPlugins
+```
+
+## Dependencies
+
+- Built-in Omarchy / Quickshell services (`omarchy-shell`, `Quickshell.Services.Mpris`, `omarchy-toggle-idle`, `omarchy-weather-location`, `omarchy-reminder`, `omarchy-capture-screenrecording`)
+- `curl` (used on demand when opening the popup or searching for a city via Open-Meteo / `geo.omarchy.org`)
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
