@@ -130,8 +130,20 @@ Panel {
   property string geoActiveQuery: ""
 
   // ---- Notifications state
+  readonly property int maxHttpBytes: 65536
+  readonly property int maxHistoryBytes: 262144
+  readonly property string historyPath: Quickshell.env("HOME") + "/.local/state/omarchy/notifications/history.json"
   property var rawHistory: []
   readonly property var recentNotifications: rawHistory.slice(0, 6)
+
+  function boundedCurlCommand(timeoutSecs, userAgent, url, maxBytes) {
+    var cap = Number(maxBytes) > 0 ? Number(maxBytes) : root.maxHttpBytes
+    return [
+      "bash", "-c",
+      'set -o pipefail; curl -fsS --max-time "$1" --max-filesize "$2" -A "$3" "$4" | head -c "$5"',
+      "bash", String(timeoutSecs), String(cap), String(userAgent), String(url), String(cap + 1)
+    ]
+  }
 
   function open() {
     refresh()
@@ -174,7 +186,8 @@ Panel {
     geoActiveQuery = geoPendingQuery
     var url = "https://geocoding-api.open-meteo.com/v1/search?name="
       + encodeURIComponent(geoActiveQuery) + "&count=5&language=en&format=json"
-    geoSearchProc.command = ["curl", "-fsS", "--max-time", "5", "-A", root.openMeteoUserAgent, url]
+    geoSearchProc.resetState()
+    geoSearchProc.command = root.boundedCurlCommand(5, root.openMeteoUserAgent, url, root.maxHttpBytes)
     geoSearchProc.running = true
   }
 
@@ -348,8 +361,19 @@ Panel {
       if (!reminderProc.running) reminderProc.running = true
       fetchWeatherIfStale()
       fetchTzIfStale()
+      loadHistory()
     }
-    historyFile.reload()
+  }
+
+  function loadHistory() {
+    if (!root.bar || historyReadProc.running) return
+    historyReadProc.resetState()
+    historyReadProc.command = [
+      "bash", "-c",
+      'f="$1"; cap="$2"; [ -f "$f" ] || { printf "[]"; exit 0; }; sz=$(wc -c < "$f" 2>/dev/null) || exit 1; if [ "$sz" -gt "$cap" ]; then exit 2; fi; head -c "$((cap + 1))" "$f"',
+      "bash", root.historyPath, String(root.maxHistoryBytes)
+    ]
+    historyReadProc.running = true
   }
 
   function parseWeatherLocation(rawText) {
@@ -375,6 +399,8 @@ Panel {
       if (!root.geoTried && !geoFallbackProc.running) {
         root.geoTried = true
         root.weatherLoading = true
+        geoFallbackProc.resetState()
+        geoFallbackProc.command = root.boundedCurlCommand(4, root.openMeteoUserAgent, "https://geo.omarchy.org/", root.maxHttpBytes)
         geoFallbackProc.running = true
       }
       return
@@ -387,7 +413,8 @@ Panel {
       + "&current=temperature_2m,apparent_temperature,weather_code,is_day"
       + "&daily=weather_code,temperature_2m_max,temperature_2m_min"
       + "&forecast_days=4&timezone=auto"
-    weatherProc.command = ["curl", "-fsS", "--max-time", "5", "-A", root.openMeteoUserAgent, url]
+    weatherProc.resetState()
+    weatherProc.command = root.boundedCurlCommand(5, root.openMeteoUserAgent, url, root.maxHttpBytes)
     weatherProc.running = true
   }
 
@@ -442,17 +469,28 @@ Panel {
     var next = rawHistory.slice()
     next.splice(index, 1)
     rawHistory = next
-    historyFile.setText(JSON.stringify(next))
+    writeHistoryJson(JSON.stringify(next))
   }
 
   function clearAllNotifications() {
     rawHistory = []
-    historyFile.setText("[]")
+    writeHistoryJson("[]")
     Quickshell.execDetached(["omarchy-shell", "notifications", "dismissAll"])
   }
 
+  function writeHistoryJson(payload) {
+    if (!root.bar) return
+    historyWriteProc.command = ["bash", "-c", 'printf "%s" "$2" > "$1"', "bash", root.historyPath, String(payload || "[]")]
+    historyWriteProc.running = true
+  }
+
   function parseHistoryJson(rawText) {
-    var text = String(rawText || "").trim()
+    var text = String(rawText || "")
+    if (text.length > root.maxHistoryBytes) {
+      rawHistory = []
+      return
+    }
+    text = text.trim()
     if (!text) {
       rawHistory = []
       return
@@ -483,14 +521,44 @@ Panel {
     }
   }
 
-  FileView {
-    id: historyFile
-    path: Quickshell.env("HOME") + "/.local/state/omarchy/notifications/history.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.parseHistoryJson(text())
-    onLoadFailed: root.rawHistory = []
+  Process {
+    id: historyReadProc
+    property string pendingOutput: ""
+    property bool streamDone: false
+    property bool procDone: false
+    property int procExitCode: -1
+    function resetState() {
+      pendingOutput = ""
+      streamDone = false
+      procDone = false
+      procExitCode = -1
+    }
+    function finish() {
+      if (!streamDone || !procDone) return
+      var raw = pendingOutput
+      pendingOutput = ""
+      if (procExitCode === 0 && raw.length <= root.maxHistoryBytes)
+        root.parseHistoryJson(raw)
+      else
+        root.rawHistory = []
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        historyReadProc.pendingOutput = String(text || "")
+        historyReadProc.streamDone = true
+        historyReadProc.finish()
+      }
+    }
+    onExited: function(exitCode) {
+      procExitCode = exitCode
+      procDone = true
+      finish()
+    }
+  }
+
+  Process {
+    id: historyWriteProc
   }
 
   FileView {
@@ -509,35 +577,79 @@ Panel {
 
   Process {
     id: geoFallbackProc
-    command: ["curl", "-fsS", "--max-time", "4", "https://geo.omarchy.org/"]
+    property string pendingOutput: ""
+    property bool streamDone: false
+    property bool procDone: false
+    property int procExitCode: -1
+    function resetState() {
+      pendingOutput = ""
+      streamDone = false
+      procDone = false
+      procExitCode = -1
+    }
+    function finish() {
+      if (!streamDone || !procDone) return
+      var raw = pendingOutput
+      pendingOutput = ""
+      if (procExitCode === 0 && raw.length > 0 && raw.length <= root.maxHttpBytes) {
+        root.parseWeatherLocation(raw)
+        if (!isNaN(root.weatherLat) && !isNaN(root.weatherLon)) root.fetchWeatherIfStale()
+        else root.weatherLoading = false
+      } else {
+        if (isNaN(root.weatherLat)) root.weatherLoading = false
+      }
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        root.parseWeatherLocation(text)
-        if (!isNaN(root.weatherLat) && !isNaN(root.weatherLon)) root.fetchWeatherIfStale()
-        else root.weatherLoading = false
+        geoFallbackProc.pendingOutput = String(text || "")
+        geoFallbackProc.streamDone = true
+        geoFallbackProc.finish()
       }
     }
     onExited: function(exitCode) {
-      if (exitCode !== 0 && isNaN(root.weatherLat)) root.weatherLoading = false
+      procExitCode = exitCode
+      procDone = true
+      finish()
     }
   }
 
   Process {
     id: weatherProc
+    property string pendingOutput: ""
+    property bool streamDone: false
+    property bool procDone: false
+    property int procExitCode: -1
+    function resetState() {
+      pendingOutput = ""
+      streamDone = false
+      procDone = false
+      procExitCode = -1
+    }
+    function finish() {
+      if (!streamDone || !procDone) return
+      var raw = pendingOutput
+      pendingOutput = ""
+      root.weatherLoading = false
+      if (procExitCode !== 0 || raw.length === 0 || raw.length > root.maxHttpBytes) return
+      var parsed = Model.parseWeatherResponse(raw)
+      if (parsed) {
+        root.weatherData = parsed
+        root.lastWeatherFetchMs = Date.now()
+      }
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        root.weatherLoading = false
-        var parsed = Model.parseWeatherResponse(text)
-        if (parsed) {
-          root.weatherData = parsed
-          root.lastWeatherFetchMs = Date.now()
-        }
+        weatherProc.pendingOutput = String(text || "")
+        weatherProc.streamDone = true
+        weatherProc.finish()
       }
     }
     onExited: function(exitCode) {
-      if (exitCode !== 0) root.weatherLoading = false
+      procExitCode = exitCode
+      procDone = true
+      finish()
     }
   }
 
@@ -553,16 +665,39 @@ Panel {
 
   Process {
     id: geoSearchProc
+    property string pendingOutput: ""
+    property bool streamDone: false
+    property bool procDone: false
+    property int procExitCode: -1
+    function resetState() {
+      pendingOutput = ""
+      streamDone = false
+      procDone = false
+      procExitCode = -1
+    }
+    function finish() {
+      if (!streamDone || !procDone) return
+      var raw = pendingOutput
+      pendingOutput = ""
+      if (procExitCode === 0 && raw.length > 0 && raw.length <= root.maxHttpBytes && (root.editingWeather || root.editingWorldIndex >= -1))
+        root.geoSuggestions = Model.parseGeocodingResults(raw)
+      else if (procExitCode !== 0 || (!root.editingWeather && root.editingWorldIndex < -1))
+        root.geoSuggestions = []
+      if (root.geoPendingQuery !== root.geoActiveQuery && (root.editingWeather || root.editingWorldIndex >= -1))
+        Qt.callLater(root.runGeoSearch)
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        if (root.editingWeather || root.editingWorldIndex >= -1)
-          root.geoSuggestions = Model.parseGeocodingResults(text)
-        else
-          root.geoSuggestions = []
-        if (root.geoPendingQuery !== root.geoActiveQuery && (root.editingWeather || root.editingWorldIndex >= -1))
-          Qt.callLater(root.runGeoSearch)
+        geoSearchProc.pendingOutput = String(text || "")
+        geoSearchProc.streamDone = true
+        geoSearchProc.finish()
       }
+    }
+    onExited: function(exitCode) {
+      procExitCode = exitCode
+      procDone = true
+      finish()
     }
   }
 
