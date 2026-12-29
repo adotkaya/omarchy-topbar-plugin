@@ -16,6 +16,6 @@
     "description": "Turkish clock with unified music, calendar, notifications, and quick controls popup",
     "category": "System",
     "allowMultiple": false,
-    "defaultSection": "center"
+    "defaultSection": "centerEnd"
   }
 }

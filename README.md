@@ -2,7 +2,7 @@
 
 A unified center-bar clock and dashboard popup plugin for the [Omarchy](https://omarchy.org/) shell (`adot.center-hub`).
 
-![Omarchy Center Hub](assets/preview.png)
+![Omarchy Center Hub](preview.png)
 
 ## Features
 
